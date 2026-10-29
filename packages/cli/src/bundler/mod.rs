@@ -9,6 +9,7 @@ mod windows;
 use crate::PackageType;
 use crate::{
     BuildRequest, LinuxConfig, LinuxDebSettings, LinuxRpmSettings, MacOsSettings, WindowsSettings,
+    WindowsWixSettings,
 };
 use anyhow::Context;
 use anyhow::Result;
@@ -444,6 +445,10 @@ impl<'a> BundleContext<'a> {
     /// Windows settings from config.
     pub(crate) fn windows(&self) -> WindowsSettings {
         self.build.config.bundle.windows.clone().unwrap_or_default()
+    }
+
+    pub(crate) fn wix(&self) -> WindowsWixSettings {
+        self.build.config.windows.wix.clone().unwrap_or_default()
     }
 }
 
