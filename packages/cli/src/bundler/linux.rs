@@ -222,9 +222,9 @@ impl BundleContext<'_> {
     ///    under `/usr/lib/<product-name>/...`.
     /// 6. Copy configured sidecar binaries into `/usr/bin` so RPM payloads match the
     ///    other Linux formats.
-    /// 7. Add custom files and maintainer scripts from `[bundle.rpm]`.
+    /// 7. Add custom files and maintainer scripts from `[linux.rpm]`.
     /// 8. Attach `Requires`, `Recommends`, `Provides`, `Conflicts`, and `Obsoletes`
-    ///    from `[bundle.rpm]`.
+    ///    from `[linux.rpm]`.
     /// 9. Serialize the final package to disk and remove the temporary staging area.
     ///
     /// The resulting artifact is written to `project_out_directory()/bundle/rpm`.
@@ -575,8 +575,12 @@ impl BundleContext<'_> {
 
         let template = match self.linux().desktop_template.as_deref() {
             // Path to template
-            Some(path) => fs::read_to_string(path)
-                .with_context(|| format!("Failed to read desktop template: {}", path.display()))?,
+            Some(path) => {
+                let path = resolve_path(&self.crate_dir(), path);
+                fs::read_to_string(&path).with_context(|| {
+                    format!("Failed to read desktop template: {}", path.display())
+                })?
+            }
 
             // Default .desktop file template (Handlebars).
             None => String::from(

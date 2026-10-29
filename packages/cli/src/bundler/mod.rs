@@ -6,7 +6,9 @@ mod updater;
 mod windows;
 
 use crate::PackageType;
-use crate::{BuildRequest, DebSettings, LinuxConfig, MacOsSettings, RpmSettings, WindowsSettings};
+use crate::{
+    BuildRequest, LinuxConfig, LinuxDebSettings, LinuxRpmSettings, MacOsSettings, WindowsSettings,
+};
 use anyhow::Context;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -415,19 +417,16 @@ impl<'a> BundleContext<'a> {
         self.build.crate_dir()
     }
 
-    /// Deb settings from config.
-    pub(crate) fn deb(&self) -> DebSettings {
-        self.build.config.bundle.deb.clone().unwrap_or_default()
-    }
-
-    /// RPM settings from config.
-    pub(crate) fn rpm(&self) -> RpmSettings {
-        self.build.config.bundle.rpm.clone().unwrap_or_default()
-    }
-
-    /// Linux settings from config.
     pub(crate) fn linux(&self) -> &LinuxConfig {
         &self.build.config.linux
+    }
+
+    pub(crate) fn deb(&self) -> LinuxDebSettings {
+        self.build.config.linux.deb.clone().unwrap_or_default()
+    }
+
+    pub(crate) fn rpm(&self) -> LinuxRpmSettings {
+        self.build.config.linux.rpm.clone().unwrap_or_default()
     }
 
     /// macOS settings from config.

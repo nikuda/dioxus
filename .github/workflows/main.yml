@@ -198,13 +198,17 @@ jobs:
           toolchain: ${{ needs.rust.outputs.rust_stable }}
       - uses: ./.github/actions/rust-cache
       - name: Bundle hotdog as Linux packages
-        working-directory: ./examples/01-app-demos/hotdog
-        run: cargo run --manifest-path ../../../Cargo.toml -p dioxus-cli -- bundle --platform desktop --package-types appimage --package-types deb --package-types rpm
+        run: cargo run -p dioxus-cli -- bundle --platform desktop --package hotdog --package-types appimage --package-types deb --package-types rpm
       - name: Verify Linux bundle outputs
         env:
           DEB_DEPENDS: libwebkit2gtk-4.1-0
           RPM_REQUIRES: webkit2gtk4.1
+          RPM_RECOMMENDS: shared-mime-info
+          RPM_PROVIDES: hotdog-rpm-capability
+          RPM_CONFLICTS: hotdog-nightly
+          RPM_OBSOLETES: hotdog-legacy
           DESKTOP_TEMPLATE_TEST_ID: hotdog-desktop-template-test-id
+          RPM_FILE_TEST_TOKEN: rpm-file-test-contents
         run: bash .github/workflows/verify-linux-packages.sh
       - uses: actions/upload-artifact@v6
         if: failure()

@@ -1298,14 +1298,15 @@ pub struct WindowsSignCommand {
 /// Example:
 /// ```toml
 /// [linux]
-/// identifier = "com.example.myapp.linux"
+/// identifier = "com.example.myapp.linux"  # Override bundle.identifier for Linux
 /// categories = ["Utility"]
 /// desktop_template = "linux.desktop"
 ///
-/// [bundle.deb]
-/// depends = ["libwebkit2gtk-4.1-0"]
+/// [linux.deb]
+/// depends = ["libwebkit2gtk-4.0-37"]
+/// section = "utils"
 ///
-/// [bundle.rpm]
+/// [linux.rpm]
 /// requires = ["webkit2gtk4.1"]
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
@@ -1351,11 +1352,21 @@ pub struct LinuxConfig {
     #[serde(default)]
     pub long_description: Option<String>,
 
-    /// Custom `.desktop` file Handlebars template used by `.deb`, `.rpm`, and AppImage.
+    /// Path to a custom desktop file Handlebars template shared by Linux
+    /// package formats.
     ///
-    /// Available variables: `categories`, `comment` (optional), `exec`, `icon` and `name`.
+    /// Available variables: `categories`, `comment` (optional), `exec`, `icon`
+    /// and `name`.
     #[serde(default)]
     pub desktop_template: Option<PathBuf>,
+
+    /// Debian-specific package settings.
+    #[serde(default)]
+    pub deb: Option<LinuxDebSettings>,
+
+    /// RPM-specific package settings.
+    #[serde(default)]
+    pub rpm: Option<LinuxRpmSettings>,
 
     // === Linux-specific settings ===
     /// Flatpak sandbox permissions.
@@ -1377,6 +1388,106 @@ pub struct LinuxConfig {
     /// MIME types the app can handle.
     #[serde(default)]
     pub mime_types: Vec<String>,
+}
+
+/// Debian package settings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+pub struct LinuxDebSettings {
+    /// Package dependencies.
+    #[serde(default)]
+    pub depends: Option<Vec<String>>,
+
+    /// Recommended packages.
+    #[serde(default)]
+    pub recommends: Option<Vec<String>>,
+
+    /// Packages this provides.
+    #[serde(default)]
+    pub provides: Option<Vec<String>>,
+
+    /// Package conflicts.
+    #[serde(default)]
+    pub conflicts: Option<Vec<String>>,
+
+    /// Packages this replaces.
+    #[serde(default)]
+    pub replaces: Option<Vec<String>>,
+
+    /// Additional files to include. Maps package path to source path.
+    #[serde(default)]
+    pub files: HashMap<PathBuf, PathBuf>,
+
+    /// Debian section (e.g., "utils", "web").
+    #[serde(default)]
+    pub section: Option<String>,
+
+    /// Package priority ("required", "important", "standard", "optional", "extra").
+    #[serde(default)]
+    pub priority: Option<String>,
+
+    /// Path to changelog file.
+    #[serde(default)]
+    pub changelog: Option<PathBuf>,
+
+    /// Pre-install script path.
+    #[serde(default)]
+    pub pre_install_script: Option<PathBuf>,
+
+    /// Post-install script path.
+    #[serde(default)]
+    pub post_install_script: Option<PathBuf>,
+
+    /// Pre-remove script path.
+    #[serde(default)]
+    pub pre_remove_script: Option<PathBuf>,
+
+    /// Post-remove script path.
+    #[serde(default)]
+    pub post_remove_script: Option<PathBuf>,
+}
+
+/// RPM package settings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, JsonSchema)]
+pub struct LinuxRpmSettings {
+    /// RPM package `Requires`.
+    #[serde(default)]
+    pub requires: Option<Vec<String>>,
+
+    /// RPM package `Recommends`.
+    #[serde(default)]
+    pub recommends: Option<Vec<String>>,
+
+    /// RPM package `Provides`.
+    #[serde(default)]
+    pub provides: Option<Vec<String>>,
+
+    /// RPM package `Conflicts`.
+    #[serde(default)]
+    pub conflicts: Option<Vec<String>>,
+
+    /// RPM package `Obsoletes`.
+    #[serde(default)]
+    pub obsoletes: Option<Vec<String>>,
+
+    /// Additional files to include. Maps package path to source path.
+    #[serde(default)]
+    pub files: HashMap<PathBuf, PathBuf>,
+
+    /// Pre-install script path.
+    #[serde(default)]
+    pub pre_install_script: Option<PathBuf>,
+
+    /// Post-install script path.
+    #[serde(default)]
+    pub post_install_script: Option<PathBuf>,
+
+    /// Pre-remove script path.
+    #[serde(default)]
+    pub pre_remove_script: Option<PathBuf>,
+
+    /// Post-remove script path.
+    #[serde(default)]
+    pub post_remove_script: Option<PathBuf>,
 }
 
 // ============================================================================
