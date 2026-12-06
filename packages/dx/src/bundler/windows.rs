@@ -1100,6 +1100,9 @@ const WIX_TEMPLATE: &str = r#"<?xml version="1.0" encoding="utf-8"?>
         </UI>
         {{/if}}
         <Property Id="WIXUI_INSTALLDIR" Value="INSTALLDIR" />
+        {{#if install_scope_per_user}}
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" Sequence="execute" />
+        {{/if}}
 
         <Directory Id="TARGETDIR" Name="SourceDir">
             {{#if install_scope_per_user}}
@@ -1393,6 +1396,7 @@ mod tests {
 
         assert!(rendered.contains("InstallScope=\"perMachine\""));
         assert!(!rendered.contains("InstallPrivileges=\"limited\""));
+        assert!(!rendered.contains("ARPINSTALLLOCATION"));
         assert!(rendered.contains("<Directory Id=\"ProgramFiles64Folder\">"));
         assert!(!rendered.contains("<Directory Id=\"ProgramFilesFolder\">"));
         assert!(!rendered.contains("<Directory Id=\"LocalAppDataFolder\">"));
@@ -1468,6 +1472,10 @@ mod tests {
 
         assert!(rendered.contains("InstallScope=\"perUser\""));
         assert!(rendered.contains("InstallPrivileges=\"limited\""));
+        assert!(rendered.contains(concat!(
+            "<SetProperty Id=\"ARPINSTALLLOCATION\" Value=\"[INSTALLDIR]\" ",
+            "After=\"CostFinalize\" Sequence=\"execute\" />"
+        )));
         assert!(rendered.contains("<Directory Id=\"LocalAppDataFolder\">"));
         assert!(rendered.contains("<Directory Id=\"LocalAppDataPrograms\" Name=\"Programs\">"));
         assert!(!rendered.contains("<Directory Id=\"ProgramFiles64Folder\">"));
