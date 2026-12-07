@@ -8,7 +8,7 @@ use image::{GenericImageView, ImageFormat};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{BufReader, Cursor, Write},
+    io::{self, BufReader, Cursor, Write},
     path::{Path, PathBuf},
 };
 use tokio::process::Command;
@@ -138,12 +138,11 @@ impl BundleContext<'_> {
     ///    This payload places the main executable in `/usr/bin`, resources in
     ///    `/usr/lib/<product-name>`, freedesktop metadata under `/usr/share`, sidecar
     ///    binaries, custom files, and an optional compressed changelog.
-    /// 2. Compute the installed size from that payload tree.
-    /// 3. Build `control.tar.gz`, including the `control` metadata file, `md5sums`,
-    ///    and any maintainer scripts configured in the Debian settings.
-    /// 4. Build `data.tar.gz` from the staged payload tree.
-    /// 5. Write the final `.deb` as an `ar` archive in the correct member order.
-    /// 6. Remove the temporary `_data` directory after assembly completes.
+    /// 2. Build `data.tar.gz` and compute the installed size.
+    /// 3. Build `control.tar.gz` with the package metadata and maintainer scripts.
+    ///    `dpkg` generates `md5sums` when it unpacks the package.
+    /// 4. Write the final `.deb` as an `ar` archive in the correct member order.
+    /// 5. Remove the temporary `_data` directory after assembly completes.
     ///
     /// The final package is emitted to `project_out_directory()/bundle/deb`.
     pub(crate) async fn bundle_linux_deb(&self) -> Result<Vec<PathBuf>> {
@@ -168,10 +167,13 @@ impl BundleContext<'_> {
         self.generate_linux_common_data(&data_dir)?;
         self.add_linux_deb_data(&data_dir)?;
 
-        let installed_size = dir_size_kb(&data_dir)?;
-        let control_tar =
-            self.build_linux_control_tar(&package_name, &version, arch, installed_size, &data_dir)?;
-        let data_tar = build_data_tar(&data_dir)?;
+        let payload = build_deb_payload(&data_dir)?;
+        let control_tar = self.build_linux_control_tar(
+            &package_name,
+            &version,
+            arch,
+            payload.installed_size_kib,
+        )?;
 
         let deb_file = File::create(&deb_path)
             .with_context(|| format!("Failed to create {}", deb_path.display()))?;
@@ -192,12 +194,12 @@ impl BundleContext<'_> {
         header.set_gid(0);
         ar_builder.append(&header, control_tar.as_slice())?;
 
-        let mut header = ar::Header::new(b"data.tar.gz".to_vec(), data_tar.len() as u64);
+        let mut header = ar::Header::new(b"data.tar.gz".to_vec(), payload.archive.len() as u64);
         header.set_mode(0o100644);
         header.set_mtime(0);
         header.set_uid(0);
         header.set_gid(0);
-        ar_builder.append(&header, data_tar.as_slice())?;
+        ar_builder.append(&header, payload.archive.as_slice())?;
 
         let _ = fs::remove_dir_all(&data_dir);
 
@@ -809,25 +811,21 @@ Type=Application
         Ok(())
     }
 
-    /// Build the control.tar.gz containing the control file, md5sums, and maintainer scripts.
+    /// Build the control.tar.gz containing the control file and maintainer scripts.
     fn build_linux_control_tar(
         &self,
         package_name: &str,
         version: &str,
         arch: &str,
-        installed_size: u64,
-        data_dir: &Path,
+        installed_size_kib: u64,
     ) -> Result<Vec<u8>> {
         let buf = Vec::new();
         let encoder = flate2::write::GzEncoder::new(buf, flate2::Compression::default());
         let mut tar = tar::Builder::new(encoder);
 
         let control =
-            self.generate_linux_control_file(package_name, version, arch, installed_size)?;
+            self.generate_linux_control_file(package_name, version, arch, installed_size_kib)?;
         append_tar_bytes(&mut tar, "./control", control.as_bytes(), 0o644)?;
-
-        let md5sums = generate_md5sums(data_dir)?;
-        append_tar_bytes(&mut tar, "./md5sums", md5sums.as_bytes(), 0o644)?;
 
         let deb = self.deb();
         let crate_dir = self.crate_dir();
@@ -868,7 +866,7 @@ Type=Application
         package_name: &str,
         version: &str,
         arch: &str,
-        installed_size: u64,
+        installed_size_kib: u64,
     ) -> Result<String> {
         let deb = self.deb();
 
@@ -876,7 +874,7 @@ Type=Application
         control.push_str(&format!("Package: {package_name}\n"));
         control.push_str(&format!("Version: {version}\n"));
         control.push_str(&format!("Architecture: {arch}\n"));
-        control.push_str(&format!("Installed-Size: {installed_size}\n"));
+        control.push_str(&format!("Installed-Size: {installed_size_kib}\n"));
 
         let description = self.short_description();
         // Description is a required field in Debian control files - use the product name as fallback
@@ -1056,40 +1054,59 @@ fn find_appimage_output(dir: &Path, name: &str) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-/// Build data.tar.gz from the data directory.
-fn build_data_tar(data_dir: &Path) -> Result<Vec<u8>> {
+struct DebPayload {
+    archive: Vec<u8>,
+    installed_size_kib: u64,
+}
+
+/// Archive the staged payload and estimate its installed size.
+fn build_deb_payload(data_dir: &Path) -> Result<DebPayload> {
     let buf = Vec::new();
     let encoder = flate2::write::GzEncoder::new(buf, flate2::Compression::default());
     let mut tar = tar::Builder::new(encoder);
+    // Debian's Installed-Size rounds each file up to KiB and counts 1 KiB per directory.
+    let mut installed_size_kib = 0;
 
-    tar.append_dir_all(".", data_dir)
-        .context("Failed to build data.tar.gz")?;
-
-    let encoder = tar.into_inner()?;
-    let data = encoder.finish()?;
-    Ok(data)
-}
-
-/// Generate md5sums file for all files in the data directory.
-fn generate_md5sums(data_dir: &Path) -> Result<String> {
-    let mut md5sums = String::new();
-
-    for entry in walkdir::WalkDir::new(data_dir) {
+    for entry in walkdir::WalkDir::new(data_dir).follow_links(true) {
         let entry = entry?;
-        if !entry.file_type().is_file() {
-            continue;
+        let source = entry.path();
+        let path = Path::new(".").join(source.strip_prefix(data_dir)?);
+        let (metadata, file) = if entry.file_type().is_dir() {
+            (entry.metadata()?, None)
+        } else if entry.file_type().is_file() {
+            let file = File::open(source)
+                .with_context(|| format!("Failed to open {}", source.display()))?;
+            (file.metadata()?, Some(file))
+        } else {
+            bail!("Unsupported Debian payload entry: {}", source.display());
+        };
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata(&metadata);
+
+        // dpkg applies these IDs at unpack time. Clear set-ID bits so changing
+        // the owner and group to root cannot grant privileges.
+        const SET_ID_BITS: u32 = 0o6000;
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mode(header.mode()? & !SET_ID_BITS);
+
+        match file {
+            None if metadata.is_dir() => {
+                tar.append_data(&mut header, path, io::empty())?;
+                installed_size_kib += 1;
+            }
+            Some(file) if metadata.is_file() => {
+                tar.append_data(&mut header, path, file)?;
+                installed_size_kib += metadata.len().div_ceil(1024);
+            }
+            _ => bail!("Debian payload entry changed type: {}", source.display()),
         }
-
-        let path = entry.path();
-        let content = fs::read(path)?;
-        let digest = md5::compute(&content);
-        let relative = path.strip_prefix(data_dir).unwrap_or(path);
-        let relative_str = relative.to_string_lossy().replace('\\', "/");
-
-        md5sums.push_str(&format!("{:x}  {relative_str}\n", digest));
     }
 
-    Ok(md5sums)
+    Ok(DebPayload {
+        archive: tar.into_inner()?.finish()?,
+        installed_size_kib,
+    })
 }
 
 /// Append raw bytes as a file entry in a tar archive.
@@ -1136,19 +1153,6 @@ fn collect_files(dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     Ok(files)
 }
 
-/// Calculate total size of a directory tree in kilobytes.
-fn dir_size_kb(path: &Path) -> Result<u64> {
-    let mut total: u64 = 0;
-    for entry in walkdir::WalkDir::new(path) {
-        let entry = entry?;
-        if entry.file_type().is_file() {
-            total += entry.metadata()?.len();
-        }
-    }
-
-    Ok(total.div_ceil(1024))
-}
-
 /// Resolve a path that may be relative to the crate directory.
 fn resolve_path(crate_dir: &Path, path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -1187,6 +1191,75 @@ fn add_custom_rpm_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn deb_payload_sets_root_ownership_and_preserves_ordinary_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let data = tempfile::tempdir().unwrap();
+        let payload = data.path().join("payload");
+        fs::create_dir(&payload).unwrap();
+        fs::set_permissions(&payload, fs::Permissions::from_mode(0o700)).unwrap();
+        let program = payload.join("program");
+        fs::write(&program, b"binary").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o6751)).unwrap();
+        let config = payload.join("config");
+        fs::write(&config, b"data").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let payload = build_deb_payload(data.path()).unwrap();
+        let mut archive =
+            tar::Archive::new(flate2::read::GzDecoder::new(payload.archive.as_slice()));
+        let mut modes = HashMap::new();
+        for entry in archive.entries().unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path().unwrap();
+            let header = entry.header();
+            assert_eq!(header.uid().unwrap(), 0, "{}", path.display());
+            assert_eq!(header.gid().unwrap(), 0, "{}", path.display());
+            modes.insert(path.into_owned(), header.mode().unwrap() & 0o7777);
+        }
+
+        assert_eq!(modes.get(Path::new("payload")), Some(&0o700));
+        assert_eq!(modes.get(Path::new("payload/program")), Some(&0o751));
+        assert_eq!(modes.get(Path::new("payload/config")), Some(&0o600));
+    }
+
+    #[test]
+    fn deb_installed_size_rounds_each_file_and_counts_directories() {
+        let data = tempfile::tempdir().unwrap();
+        fs::write(data.path().join("asset"), [0; 1025]).unwrap();
+        fs::write(data.path().join("config"), b"x").unwrap();
+        fs::create_dir(data.path().join("empty")).unwrap();
+
+        let payload = build_deb_payload(data.path()).unwrap();
+        // The two files occupy 2 and 1 KiB. The root and empty directories add 1 KiB each.
+        assert_eq!(payload.installed_size_kib, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deb_installed_size_counts_files_archived_through_symlinks() {
+        let data = tempfile::tempdir().unwrap();
+        fs::write(data.path().join("asset"), [1; 600]).unwrap();
+        std::os::unix::fs::symlink("asset", data.path().join("alias")).unwrap();
+
+        let payload = build_deb_payload(data.path()).unwrap();
+        assert_eq!(payload.installed_size_kib, 3);
+
+        let mut archive =
+            tar::Archive::new(flate2::read::GzDecoder::new(payload.archive.as_slice()));
+        let files: HashMap<_, _> = archive
+            .entries()
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.header().entry_type().is_file())
+            .map(|entry| (entry.path().unwrap().into_owned(), entry.size()))
+            .collect();
+        assert_eq!(files.get(Path::new("asset")), Some(&600));
+        assert_eq!(files.get(Path::new("alias")), Some(&600));
+    }
 
     #[test]
     fn missing_custom_rpm_file_fails_with_source_and_destination() {
